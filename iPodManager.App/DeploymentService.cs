@@ -24,6 +24,7 @@ internal sealed class DeploymentService
     private readonly Action<DeploymentWorkStage, int, int>? _progress;
     private string? _resolvedGameRoot;
     private const string JournalName = "deployment-transaction.json";
+    private const int RecoveryJournalVersion = 3;
     private sealed record TransactionEntry(string RelativePath, bool PreviousExisted,
         ulong PreviousSize, string? PreviousSha256, ulong NewSize, string? NewSha256);
     private sealed record DeploymentTransaction(int Version, string Phase, ulong PreviousGeneration,
@@ -107,7 +108,7 @@ internal sealed class DeploymentService
 
         using FileStream transferLock = OpenTransferLock();
         RecoverPendingTransactionCore();
-        DeploymentManifest? previousManifest = LoadManifest();
+        DeploymentManifest? previousManifest = ReadRecoverableManifest(ResolveManagedPath("iPod/deployment.bin"));
         var previousById = previousManifest?.Records.ToDictionary(record => record.SourceId) ?? [];
         Dictionary<Guid, uint> controlIds = ControlIdAllocator.Allocate(enabled.Select(intent =>
             (intent.StableId, previousById.TryGetValue(intent.StableId, out var prior) ? (uint?)prior.ControlId : null)));
@@ -256,7 +257,6 @@ internal sealed class DeploymentService
     private void ActivateDeployment(string stagingDirectory, IReadOnlyList<BuiltTrack> preparedTracks,
         byte[] manifest, DeploymentManifest? previousManifest, ulong generation)
     {
-        ManagedDeploymentInventory previousInventory = LoadAndValidateInventory(previousManifest);
         var artifactTargets = new List<(string Source, string Relative)>();
         foreach (var track in preparedTracks)
         {
@@ -293,13 +293,38 @@ internal sealed class DeploymentService
         {
             (stagedInventory, "iPod/deployment-managed-files.json")
         };
-        PreflightOwnership(previousInventory, targets);
+        bool recovering = false;
+        ManagedDeploymentInventory previousInventory;
+        try
+        {
+            previousInventory = LoadAndValidateInventory(previousManifest);
+            PreflightOwnership(previousInventory, targets);
+        }
+        catch (InvalidDataException)
+        {
+            recovering = true;
+            previousInventory = RecoverInventory(previousManifest);
+            PreflightOwnership(previousInventory, targets);
+        }
+        if (!recovering)
+        {
+            var owned = previousInventory.Files.Select(file => file.RelativePath).ToHashSet(StringComparer.Ordinal);
+            // An orphan need not collide with a selected track to require recovery.
+            if (GeneratedArtifactPaths().Any(path => !owned.Contains(path) && Path.Exists(ResolveManagedPath(path))))
+            {
+                recovering = true;
+                previousInventory = RecoverInventory(previousManifest);
+                PreflightOwnership(previousInventory, targets);
+            }
+        }
         string[] stale = previousInventory.Files
-            .Where(file => nextInventory.Files.All(next => next.RelativePath != file.RelativePath))
+            .Where(file => file.RelativePath != "iPod/deployment-managed-files.json" &&
+                nextInventory.Files.All(next => next.RelativePath != file.RelativePath))
             .Select(file => file.RelativePath).ToArray();
             DeploymentTransaction transaction = PrepareTransaction(previousManifest, previousInventory,
                 targets, stale, preparedTracks.Select(track => track.Intent.StableId).ToList(),
-                nextInventory.Files.Select(file => file.RelativePath).Append("iPod/deployment-managed-files.json").ToList(), generation);
+                nextInventory.Files.Select(file => file.RelativePath).Append("iPod/deployment-managed-files.json").ToList(),
+                generation, recovering);
             _progress?.Invoke(DeploymentWorkStage.TransactionPrepared, preparedTracks.Count, preparedTracks.Count);
             bool committed = false;
             try
@@ -384,6 +409,155 @@ internal sealed class DeploymentService
         return File.Exists(path) ? DeploymentManifestSerializer.Read(File.ReadAllBytes(path)) : null;
     }
 
+    private static DeploymentManifest? ReadRecoverableManifest(string path)
+    {
+        if (!File.Exists(path) || new FileInfo(path).Length > DeploymentManifestSerializer.MaxManifestBytes)
+            return null;
+        try { return DeploymentManifestSerializer.Read(File.ReadAllBytes(path)); }
+        catch (InvalidDataException) { return null; }
+    }
+
+    private ManagedDeploymentInventory RecoverInventory(DeploymentManifest? manifest)
+    {
+        const string manifestRelative = "iPod/deployment.bin";
+        const string inventoryRelative = "iPod/deployment-managed-files.json";
+        string manifestPath = ResolveManagedPath(manifestRelative);
+        string inventoryPath = ResolveManagedPath(inventoryRelative);
+        var candidates = GeneratedArtifactPaths().ToHashSet(StringComparer.Ordinal);
+        if (manifest != null)
+        {
+            foreach (DeploymentManifestRecord record in manifest.Records)
+            {
+                candidates.Add(record.DbmPath);
+                candidates.Add("common/bank/default/" + record.BankName);
+            }
+        }
+        bool manifestExists = File.Exists(manifestPath);
+        bool inventoryExists = File.Exists(inventoryPath);
+        var artifacts = new List<(string Relative, string Path, string Hash, ulong Size)>();
+        foreach (string relative in candidates.Order(StringComparer.Ordinal))
+        {
+            string path = ResolveManagedPath(relative);
+            if (Directory.Exists(path)) throw UncertainOwnership(relative);
+            if (File.Exists(path)) artifacts.Add(Snapshot(relative, path));
+        }
+        // Hash metadata before deriving its provenance so the transaction can reject subsequent changes.
+        var metadata = new List<(string Relative, string Path, string Hash, ulong Size)>();
+        if (manifestExists) metadata.Add(Snapshot(manifestRelative, manifestPath));
+        if (inventoryExists) metadata.Add(Snapshot(inventoryRelative, inventoryPath));
+        VerifyRecoveryOwnership(manifest, manifestExists ? manifestPath : null,
+            inventoryExists ? inventoryPath : null, artifacts);
+        return new ManagedDeploymentInventory
+        {
+            Version = 1,
+            Files = artifacts.Concat(metadata).Select(file => new ManagedDeploymentFile(file.Relative, file.Hash, file.Size)).ToList()
+        };
+
+        static (string Relative, string Path, string Hash, ulong Size) Snapshot(string relative, string path)
+        {
+            using FileStream stream = File.OpenRead(path);
+            return (relative, path, Convert.ToHexString(SHA256.HashData(stream)), (ulong)stream.Length);
+        }
+    }
+
+    private IEnumerable<string> GeneratedArtifactPaths()
+    {
+        return GeneratedNames(_paths.CommonDbm, "common/dbm/", ".dbm")
+            .Concat(GeneratedNames(_paths.DefaultBanks, "common/bank/default/", ".bank"))
+            .Append("common/bank/default/" + DeploymentContract.ProgrammerBankName);
+
+        IEnumerable<string> GeneratedNames(string directory, string prefix, string extension)
+        {
+            CheckDeploymentPath(directory, "scan generated artifacts");
+            if (!Directory.Exists(directory)) yield break;
+            foreach (string path in Directory.EnumerateFileSystemEntries(directory, "M4IPOD_*" + extension))
+            {
+                string name = Path.GetFileName(path);
+                if (name.EndsWith(extension, StringComparison.Ordinal) &&
+                    ArtifactNaming.IsGeneratedRuntimeId(name[..^extension.Length]))
+                    yield return prefix + name;
+            }
+        }
+    }
+
+    private void VerifyRecoveryOwnership(DeploymentManifest? manifest, string? manifestPath, string? inventoryPath,
+        IEnumerable<(string Relative, string Path, string Hash, ulong Size)> artifacts)
+    {
+        const string bankRelative = "common/bank/default/" + DeploymentContract.ProgrammerBankName;
+        const string shippedBankHash = "AAAE34B875F25B773248EDD474AE309E7BB27ACB7D128BA3A84B9384A678794C";
+        const string shippedDonorHash = "F222F1D5B43FC487358ABA4F01B0A273B5BDA1BB8B0412576F40787C6DFDC0C9";
+        var recorded = new Dictionary<string, (string Hash, ulong Size)>(StringComparer.Ordinal);
+        if (manifest != null)
+        {
+            foreach (DeploymentManifestRecord record in manifest.Records)
+            {
+                recorded[record.DbmPath] = (Convert.ToHexString(record.DbmSha256), record.DbmSize);
+                string bank = "common/bank/default/" + record.BankName;
+                var identity = (Convert.ToHexString(record.BankSha256), record.BankSize);
+                if (recorded.TryGetValue(bank, out var previous) && previous != identity)
+                    throw UncertainOwnership(bank);
+                recorded[bank] = identity;
+            }
+        }
+
+        byte[]? donor = null;
+        bool donorChecked = false, hasGeneratedArtifacts = false;
+        foreach (var file in artifacts)
+        {
+            bool recognized = (recorded.TryGetValue(file.Relative, out var entry) && entry == (file.Hash, file.Size)) ||
+                (file.Relative == bankRelative && file.Hash == shippedBankHash);
+            if (!recognized && file.Relative.StartsWith("common/dbm/", StringComparison.Ordinal))
+            {
+                if (!donorChecked)
+                {
+                    donorChecked = true;
+                    string path = CheckDeploymentPath(Path.Combine(_paths.Tools, "ipod-dbm-template.dbm"), "read recovery donor");
+                    if (MatchesFile(path, 9766912, shippedDonorHash)) donor = File.ReadAllBytes(path);
+                    if (donor != null && Convert.ToHexString(SHA256.HashData(donor)) != shippedDonorHash) donor = null;
+                }
+                if (donor != null && file.Size == (ulong)donor.Length)
+                {
+                    byte[] dbm = File.ReadAllBytes(file.Path);
+                    recognized = Convert.ToHexString(SHA256.HashData(dbm)) == file.Hash &&
+                        ArtifactPackager.MatchesGeneratedDbm(dbm, donor);
+                }
+            }
+            if (!recognized) throw UncertainOwnership(file.Relative);
+            hasGeneratedArtifacts = true;
+        }
+
+        // These are the two reserved application state paths. Replace damaged bytes only if there
+        // is another recognizable part of the deployment, or the manifest still carries its magic.
+        if (manifest == null && !hasGeneratedArtifacts && (manifestPath != null || inventoryPath != null))
+        {
+            bool recognized = false;
+            if (manifestPath != null)
+            {
+                using FileStream stream = File.OpenRead(manifestPath);
+                Span<byte> magic = stackalloc byte[8];
+                recognized = stream.ReadAtLeast(magic, magic.Length, throwOnEndOfStream: false) == magic.Length &&
+                    magic.SequenceEqual("MGS4IPD\0"u8);
+            }
+            if (!recognized && inventoryPath != null)
+            {
+                try
+                {
+                    ManagedDeploymentInventory inventory = ManagedDeploymentInventory.Load(inventoryPath);
+                    recognized = inventory.Version == 1 && inventory.Generation != 0 && inventory.Files != null &&
+                        inventory.Files.Any(file => file?.RelativePath == "iPod/deployment.bin" && ValidHash(file.Sha256, true));
+                }
+                catch (InvalidDataException) { }
+            }
+            if (!recognized)
+                throw UncertainOwnership(manifestPath != null ? "iPod/deployment.bin" : "iPod/deployment-managed-files.json");
+        }
+    }
+
+    private static DeploymentException UncertainOwnership(string relative) => new(
+        "Cannot verify iPod Manager ownership of " + relative,
+        userMessage: $"Sync preserved '{relative}' because its ownership could not be verified. " +
+            "Restore the matching deployment files from a backup. If the file belongs to another mod, move it out of this location before syncing again.");
+
     private string JournalPath => CheckDeploymentPath(
         Path.Combine(_paths.DeploymentTransactionDirectory, JournalName), "transaction journal");
     private string BackupPath(int index) => CheckDeploymentPath(Path.Combine(_paths.DeploymentTransactionDirectory,
@@ -391,7 +565,7 @@ internal sealed class DeploymentService
 
     private DeploymentTransaction PrepareTransaction(DeploymentManifest? previousManifest,
         ManagedDeploymentInventory previousInventory, IReadOnlyList<(string Source, string Relative)> targets,
-        IReadOnlyList<string> stale, List<Guid> newSourceIds, List<string> newPaths, ulong generation)
+        IReadOnlyList<string> stale, List<Guid> newSourceIds, List<string> newPaths, ulong generation, bool recovering)
     {
         string directory = _paths.DeploymentTransactionDirectory;
         if (Directory.Exists(directory) || File.Exists(directory))
@@ -406,6 +580,13 @@ internal sealed class DeploymentService
             foreach (string relative in stale)
                 entries.Add(CreateEntry(relative, null));
 
+            if (recovering)
+                // A crash may require deleting these newly published files. Establish the same
+                // ownership evidence at preparation that rollback will require at deletion.
+                VerifyRecoveryOwnership(null, null, null, targets.Zip(entries)
+                    .Where(pair => !pair.Second.PreviousExisted && pair.Second.RelativePath.StartsWith("common/", StringComparison.Ordinal))
+                    .Select(pair => (pair.Second.RelativePath, pair.First.Source, pair.Second.NewSha256!, pair.Second.NewSize)));
+
             for (int i = 0; i < entries.Count; i++)
             {
                 TransactionEntry entry = entries[i];
@@ -416,8 +597,8 @@ internal sealed class DeploymentService
             }
 
             var previousPaths = previousInventory.Files.Select(file => file.RelativePath)
-                .Append("iPod/deployment-managed-files.json").ToList();
-            var transaction = new DeploymentTransaction(2, "Publishing", previousManifest?.Generation ?? 0,
+                .Append("iPod/deployment-managed-files.json").Distinct(StringComparer.Ordinal).ToList();
+            var transaction = new DeploymentTransaction(recovering ? RecoveryJournalVersion : 2, "Publishing", previousManifest?.Generation ?? 0,
                 generation, previousManifest?.Records.Select(record => record.SourceId).ToList() ?? [],
                 newSourceIds, previousPaths, newPaths, entries);
             WriteJournal(transaction);
@@ -441,7 +622,7 @@ internal sealed class DeploymentService
         bool existed = File.Exists(path);
         ulong priorSize = existed ? (ulong)new FileInfo(path).Length : 0;
         string? priorHash = existed ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) : null;
-        if (existed && relative != "iPod/deployment-managed-files.json" &&
+        if (existed && (recovering || relative != "iPod/deployment-managed-files.json") &&
             !previousInventory.Files.Any(file => file.RelativePath == relative &&
                 file.Size == priorSize && file.Sha256 == priorHash))
             throw new InvalidDataException("Unowned or externally modified target: " + relative);
@@ -481,7 +662,8 @@ internal sealed class DeploymentService
 
     private void ValidateTransaction(DeploymentTransaction transaction)
     {
-        if (transaction.Version != 2 || transaction.Phase is not ("Publishing" or "Committed") ||
+        bool recovering = transaction.Version == RecoveryJournalVersion;
+        if (transaction.Version is not (2 or RecoveryJournalVersion) || transaction.Phase is not ("Publishing" or "Committed") ||
             transaction.PreviousGeneration == ulong.MaxValue ||
             transaction.NewGeneration != transaction.PreviousGeneration + 1 ||
             transaction.PreviousSourceIds == null || transaction.NewSourceIds == null ||
@@ -505,7 +687,7 @@ internal sealed class DeploymentService
                 !byPath.TryAdd(entry.RelativePath, entry) ||
                 !ValidHash(entry.PreviousSha256, entry.PreviousExisted) ||
                 !ValidHash(entry.NewSha256, entry.NewSha256 != null) ||
-                (entry.PreviousExisted && entry.PreviousSize == 0) ||
+                (!recovering && entry.PreviousExisted && entry.PreviousSize == 0) ||
                 (!entry.PreviousExisted && entry.PreviousSize != 0) ||
                 (entry.NewSha256 == null && entry.NewSize != 0) ||
                 (entry.NewSha256 != null && entry.NewSize == 0))
@@ -522,9 +704,9 @@ internal sealed class DeploymentService
 
         if (!byPath.TryGetValue("iPod/deployment.bin", out TransactionEntry? oldManifestEntry) ||
             !byPath.TryGetValue("iPod/deployment-managed-files.json", out TransactionEntry? oldInventoryEntry) ||
-            oldManifestEntry.PreviousExisted != oldInventoryEntry.PreviousExisted)
+            (!recovering && oldManifestEntry.PreviousExisted != oldInventoryEntry.PreviousExisted))
             throw new InvalidDataException("Transaction metadata entries are incomplete.");
-        if (oldManifestEntry.PreviousExisted != (transaction.PreviousGeneration != 0))
+        if (!recovering && oldManifestEntry.PreviousExisted != (transaction.PreviousGeneration != 0))
             throw new InvalidDataException("Transaction previous generation is inconsistent.");
 
         var previousPaths = transaction.PreviousPaths.ToHashSet(StringComparer.Ordinal);
@@ -539,6 +721,30 @@ internal sealed class DeploymentService
             transaction.Entries.Any(entry => newPaths.Contains(entry.RelativePath) != (entry.NewSha256 != null) ||
                 (!previousPaths.Contains(entry.RelativePath) && entry.PreviousExisted)))
             throw new InvalidDataException("Transaction claims a path outside its old or intended deployment.");
+
+        if (recovering)
+        {
+            var intendedPaths = transaction.NewSourceIds.Select(id => ArtifactNaming.DbmRequest(ArtifactNaming.RuntimeId(id)))
+                .Append("iPod/deployment.bin").Append("iPod/deployment-managed-files.json").ToHashSet(StringComparer.Ordinal);
+            if (transaction.NewSourceIds.Count != 0)
+                intendedPaths.Add("common/bank/default/" + DeploymentContract.ProgrammerBankName);
+            if (!intendedPaths.SetEquals(newPaths))
+                throw new InvalidDataException("Invalid recovery transaction target inventory.");
+            if (transaction.Phase == "Publishing")
+            {
+                string? manifestBackup = PreviousCopy(oldManifestEntry);
+                DeploymentManifest? manifest = manifestBackup == null ? null : ReadRecoverableManifest(manifestBackup);
+                if ((manifest?.Generation ?? 0) != transaction.PreviousGeneration ||
+                    !(manifest?.Records.Select(record => record.SourceId).ToHashSet() ?? [])
+                        .SetEquals(transaction.PreviousSourceIds))
+                    throw new InvalidDataException("Recovery transaction manifest disagrees with its backup.");
+                VerifyRecoveryOwnership(manifest, PreviousCopy(oldManifestEntry), PreviousCopy(oldInventoryEntry),
+                    transaction.Entries.Where(entry => entry.PreviousExisted &&
+                        entry != oldManifestEntry && entry != oldInventoryEntry)
+                        .Select(entry => (entry.RelativePath, PreviousCopy(entry)!, entry.PreviousSha256!, entry.PreviousSize)));
+            }
+            return;
+        }
 
         if (transaction.Phase == "Committed")
         {
@@ -576,6 +782,8 @@ internal sealed class DeploymentService
                   oldInventory.Files.Single(file => file.RelativePath == entry.RelativePath).Size != entry.PreviousSize)))
                 throw new InvalidDataException("Transaction entry does not match deployment ownership: " + entry.RelativePath);
         }
+
+        string? PreviousCopy(TransactionEntry entry) => entry.PreviousExisted ? BackupPath(transaction.Entries.IndexOf(entry)) : null;
     }
 
     private static bool ValidHash(string? value, bool required) =>
@@ -751,6 +959,9 @@ internal sealed class DeploymentService
                 }
                 else if (!entry.PreviousExisted && File.Exists(path))
                 {
+                    if (transaction.Version == RecoveryJournalVersion && entry.RelativePath.StartsWith("common/", StringComparison.Ordinal))
+                        VerifyRecoveryOwnership(null, null, null,
+                            [(entry.RelativePath, path, entry.NewSha256!, entry.NewSize)]);
                     CheckDeploymentPath(path, "rollback delete");
                     File.Delete(path);
                 }

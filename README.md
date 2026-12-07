@@ -7,6 +7,12 @@ The iPod Manager provides a graphical interface for adding, organizing, inspecti
 > [!NOTE]
 > This is an unofficial fan project and is not affiliated with or endorsed by KONAMI.
 
+## Compatibility
+
+MGS4 iPod Manager v1.0.1 supports **MGS4 Master Collection v1.4.2 (Steam Build `26451734`)**. If you're running **MGS4 v1.4.1 (Steam Build `25292043`)**, use v1.0.0 instead.
+
+Occasionally, the mod may fail to initialize when starting the game. This is a known issue that predates v1.0.1. If your custom tracks aren't showing up despite a successful sync, try restarting the game. You can also check `MGS4\iPodManager.log` for more information.
+
 ## Features
 
 - Full custom audio deployment to the in-game iPod interface

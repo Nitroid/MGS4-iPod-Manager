@@ -4571,7 +4571,7 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
                 <Grid Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Bottom">
-                    <TextBlock Text="v1.0"
+                    <TextBlock Text="v.1.0.1"
                                FontFamily="{StaticResource MGS4TertiaryFont}"
                                FontSize="12"
                                Foreground="{StaticResource CenterHeaderShadowColor}"
@@ -4583,7 +4583,7 @@
                                                 Y="{StaticResource CenterHeaderShadowOffset}"/>
                         </TextBlock.RenderTransform>
                     </TextBlock>
-                    <TextBlock Text="v1.0"
+                    <TextBlock Text="v.1.0.1"
                                FontFamily="{StaticResource MGS4TertiaryFont}"
                                FontSize="12"
                                Foreground="{StaticResource CenterHeaderTextColor}"

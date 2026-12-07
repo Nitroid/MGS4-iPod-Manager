@@ -164,7 +164,7 @@ bool HookCustomDescriptor(void *context, const void *input, void *output)
         auto *b = static_cast<BYTE *>(output);
         *reinterpret_cast<uint32_t *>(b) = t->descriptor_id;
         *reinterpret_cast<uint32_t *>(b + 4) = t->control_id;
-        reinterpret_cast<NativeStringAssignFn>(g_executable_start + 0x3ede0)(b + 0x18, t->descriptor_event_path.c_str(),
+        reinterpret_cast<NativeStringAssignFn>(g_executable_start + 0x3bd40)(b + 0x18, t->descriptor_event_path.c_str(),
                                                                              t->descriptor_event_path.size());
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -301,13 +301,13 @@ void HookProgrammerCreate(void *owner, void *parameters)
                     void *studio = InterlockedCompareExchangePointer(&g_captured_studio_system, nullptr, nullptr);
                     void *core = nullptr;
                     const int core_result = studio ? reinterpret_cast<GetCoreSystemFn>(
-                                                         g_executable_start + 0x2bfe90)(studio, &core)
+                                                         g_executable_start + 0x226990)(studio, &core)
                                                    : 30;
                     void *created = nullptr;
                     LONG saved_position_ms = 0;
                     __try
                     {
-                        saved_position_ms = *reinterpret_cast<volatile LONG *>(g_executable_start + 0x1da2ff0);
+                        saved_position_ms = *reinterpret_cast<volatile LONG *>(g_executable_start + 0x16f26f0);
                     }
                     __except (EXCEPTION_EXECUTE_HANDLER)
                     {
@@ -324,15 +324,16 @@ void HookProgrammerCreate(void *owner, void *parameters)
                         exinfo.initialseekpostype = ipod::programmer::kFmodTimeunitMilliseconds;
                         create_info = &exinfo;
                     }
+                    constexpr uint32_t fmod_create_stream = 0x80; // FMOD_CREATESTREAM
                     const int result = core_result == 0 && core && source[0]
-                                           ? reinterpret_cast<CreateStreamFn>(g_executable_start + 0x283990)(
-                                                 core, source, 0, create_info, &created)
+                                           ? reinterpret_cast<CreateStreamFn>(g_executable_start + 0x11c3a0)(
+                                                 core, source, fmod_create_stream, create_info, &created)
                                            : core_result;
                     if (result == 0 && created)
                     {
                         if (InterlockedCompareExchangePointer(&g_programmer_sound, nullptr, nullptr))
                         {
-                            reinterpret_cast<int (*)(void *)>(g_executable_start + 0x2836c0)(created);
+                            reinterpret_cast<int (*)(void *)>(g_executable_start + 0x2130b0)(created);
                             Log("ERROR direct stream CREATE arrived before prior DESTROY");
                             return;
                         }
@@ -372,7 +373,7 @@ void HookProgrammerDestroy(void *owner, void *)
     if (!sound)
         return;
     using ReleaseFn = int (*)(void *);
-    const int result = reinterpret_cast<ReleaseFn>(g_executable_start + 0x2836c0)(sound);
+    const int result = reinterpret_cast<ReleaseFn>(g_executable_start + 0x2130b0)(sound);
     if (result != 0)
     {
         char message[128]{};
@@ -383,7 +384,7 @@ void HookProgrammerDestroy(void *owner, void *)
 
 int HookProgrammerDuration(void *description, int *duration)
 {
-    const int result = reinterpret_cast<int (*)(void *, int *)>(g_executable_start + 0x2c1660)(description, duration);
+    const int result = reinterpret_cast<int (*)(void *, int *)>(g_executable_start + 0x227040)(description, duration);
     auto *owner = static_cast<BYTE *>(InterlockedCompareExchangePointer(&g_programmer_trigger_owner, nullptr, nullptr));
     auto *track = static_cast<CustomTrack *>(InterlockedCompareExchangePointer(
         reinterpret_cast<void *volatile *>(&g_programmer_trigger_track), nullptr, nullptr));
@@ -396,7 +397,7 @@ int HookProgrammerDuration(void *description, int *duration)
 
 bool PrepareProgrammerDurationHook(ipod::patching::Patch &patch)
 {
-    constexpr DWORD site = 0x176c9c, target = 0x2c1660;
+    constexpr DWORD site = 0x11977c, target = 0x227040;
     BYTE *thunks = nullptr;
     const auto base = reinterpret_cast<uintptr_t>(g_executable_start);
     for (uintptr_t offset = 0x20000000; offset <= 0x70000000 && !thunks; offset += 0x10000)
@@ -441,8 +442,8 @@ bool InstallProgrammerCreateHook(void *owner)
         return false;
     void **create_slot = nullptr;
     void **destroy_slot = nullptr;
-    void *expected_create = g_executable_start + 0x176cc0;
-    void *expected_destroy = g_executable_start + 0x176e30;
+    void *expected_create = g_executable_start + 0x3bc30;
+    void *expected_destroy = g_executable_start + 0x3bc30;
     __try
     {
         auto **vtable = *reinterpret_cast<void ***>(owner);
@@ -470,10 +471,10 @@ bool InstallProgrammerCreateHook(void *owner)
 }
 bool PrepareCustomIdentityHooks(ipod::patching::Patch &a, ipod::patching::Patch &b)
 {
-    BYTE *d = g_executable_start + 0x172e40, *c = g_executable_start + 0x176c36;
+    BYTE *d = g_executable_start + 0x116700, *c = g_executable_start + 0x119716;
     constexpr BYTE ed[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
                            0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0x6c, 0x24, 0xd9},
-                   ec[] = {0xe8, 0x05, 0x9b, 0x14, 0x00};
+                   ec[] = {0xe8, 0x25, 0xd8, 0x10, 0x00};
     if (memcmp(d, ed, sizeof(ed)) || memcmp(c, ec, sizeof(ec)))
         return false;
     BYTE *code = nullptr;
@@ -513,7 +514,7 @@ bool PrepareCustomIdentityHooks(ipod::patching::Patch &a, ipod::patching::Patch 
     memcpy(cr + 1, &rel, 4);
     DefinePatch(b, c, ec, cr, 5);
     g_real_native_descriptor_resolve = reinterpret_cast<NativeDescriptorResolveFn>(code);
-    g_real_native_guid_resolve = reinterpret_cast<NativeGuidResolveFn>(g_executable_start + 0x2c0740);
+    g_real_native_guid_resolve = reinterpret_cast<NativeGuidResolveFn>(g_executable_start + 0x226f40);
     return true;
 }
 
@@ -607,11 +608,11 @@ int32_t HookProviderRead(const char *path, void *destination, uint64_t capacity,
 bool PrepareProviderHooks(ipod::patching::Patch *patches)
 {
     // Startup/catalog ingestion plus the proven persistent iPod streamer path.
-    // The latter performs two metadata attempts and one data read in 0x140124850.
-    constexpr DWORD info_sites[] = {0x5a985, 0x5a9cb, 0x5ac35, 0x5ac7b, 0x1249f3, 0x124a2f};
-    constexpr DWORD read_sites[] = {0x5aa08, 0x5acb8, 0x124b43};
+    // The latter performs two metadata attempts and one data read in its native caller.
+    constexpr DWORD info_sites[] = {0x4d5c5, 0x4d60b, 0x4d875, 0x4d8bb, 0xea423, 0xea45f};
+    constexpr DWORD read_sites[] = {0x4d648, 0x4d8f8, 0xea573};
     // These backing calls must join FileInfo and Read in the checked startup batch.
-    constexpr DWORD backing_sites[] = {0x124ae8, 0x124b24};
+    constexpr DWORD backing_sites[] = {0xea518, 0xea554};
     BYTE *code = nullptr;
     const uintptr_t base = reinterpret_cast<uintptr_t>(g_executable_start);
     for (uintptr_t delta = 0x20000000; delta <= 0x70000000 && !code; delta += 0x10000)
@@ -654,26 +655,26 @@ bool PrepareProviderHooks(ipod::patching::Patch *patches)
         return true;
     };
     for (DWORD site : info_sites)
-        if (!define_call(site, code, reinterpret_cast<uintptr_t>(g_executable_start + 0x159d30)))
+        if (!define_call(site, code, reinterpret_cast<uintptr_t>(g_executable_start + 0x110ef0)))
         {
             VirtualFree(code, 0, MEM_RELEASE);
             return false;
         }
     for (DWORD site : read_sites)
-        if (!define_call(site, code + 32, reinterpret_cast<uintptr_t>(g_executable_start + 0x15a5c0)))
+        if (!define_call(site, code + 32, reinterpret_cast<uintptr_t>(g_executable_start + 0x111640)))
         {
             VirtualFree(code, 0, MEM_RELEASE);
             return false;
         }
     for (DWORD site : backing_sites)
-        if (!define_call(site, code + 64, reinterpret_cast<uintptr_t>(g_executable_start + 0x159db0)))
+        if (!define_call(site, code + 64, reinterpret_cast<uintptr_t>(g_executable_start + 0x110f30)))
         {
             VirtualFree(code, 0, MEM_RELEASE);
             return false;
         }
-    g_real_provider_file_info = reinterpret_cast<ProviderFileInfoFn>(g_executable_start + 0x159d30);
-    g_real_provider_read = reinterpret_cast<ProviderReadFn>(g_executable_start + 0x15a5c0);
-    g_real_provider_backing = reinterpret_cast<ProviderBackingFn>(g_executable_start + 0x159db0);
+    g_real_provider_file_info = reinterpret_cast<ProviderFileInfoFn>(g_executable_start + 0x110ef0);
+    g_real_provider_read = reinterpret_cast<ProviderReadFn>(g_executable_start + 0x111640);
+    g_real_provider_backing = reinterpret_cast<ProviderBackingFn>(g_executable_start + 0x110f30);
     Log("IPOD_PROVIDER callsite-only pathname observation prepared");
     return true;
 }
@@ -689,7 +690,7 @@ bool IsPlaybackEligible(int index)
     if (index < static_cast<int>(kStockTrackCount) && g_stock_disabled[index])
         return false;
     using StockPredicateFn = int (*)(int);
-    return reinterpret_cast<StockPredicateFn>(g_executable_start + 0x7b8b0)(index) == 0;
+    return reinterpret_cast<StockPredicateFn>(g_executable_start + 0x68060)(index) == 0;
 }
 int ResolvePlaybackTraversalIndex(int candidate, int &position)
 {
@@ -698,7 +699,7 @@ int ResolvePlaybackTraversalIndex(int candidate, int &position)
 
     const int total = static_cast<int>(kStockTrackCount + g_custom_runtime.size());
     auto *order = g_expanded_playback_order;
-    auto *current_position = reinterpret_cast<volatile LONG *>(g_executable_start + 0x1da2fec);
+    auto *current_position = reinterpret_cast<volatile LONG *>(g_executable_start + 0x16f26ec);
     position = static_cast<int>(InterlockedCompareExchange(current_position, -1, -1));
     if (total <= 0 || position < 0 || position >= total)
         return candidate;
@@ -735,7 +736,7 @@ void HookSelectedIpodIndex(int candidate)
     int position = -1;
     candidate = ResolvePlaybackTraversalIndex(candidate, position);
     if (candidate != requested && position >= 0)
-        InterlockedExchange(reinterpret_cast<volatile LONG *>(g_executable_start + 0x1da2fec), position);
+        InterlockedExchange(reinterpret_cast<volatile LONG *>(g_executable_start + 0x16f26ec), position);
     InterlockedExchange(g_selected_ipod_index, candidate);
     if (candidate != requested)
     {
@@ -751,7 +752,7 @@ int HookIdentityHandoff(int index, char *identity, uint32_t *duration)
     if (result == 0)
     {
         InterlockedExchange(&g_last_resolved_ipod_position,
-                            *reinterpret_cast<volatile LONG *>(g_executable_start + 0x1da2fec));
+                            *reinterpret_cast<volatile LONG *>(g_executable_start + 0x16f26ec));
         if (auto *track = FindCustomByCatalogIndex(index))
         {
             TryRegisterProgrammerBank();
@@ -761,9 +762,9 @@ int HookIdentityHandoff(int index, char *identity, uint32_t *duration)
 }
 bool PrepareIdentityHandoffHook(ipod::patching::Patch &patch)
 {
-    constexpr BYTE expected[] = {0x48, 0x63, 0xc1, 0x4c, 0x8d, 0x15, 0xd6, 0x4a, 0xd1,
+    constexpr BYTE expected[] = {0x48, 0x63, 0xc1, 0x4c, 0x8d, 0x15, 0x96, 0x7b, 0x67,
                                  0x01, 0x4c, 0x69, 0xc8, 0x38, 0x02, 0x00, 0x00};
-    BYTE *entry = g_executable_start + 0x7c700;
+    BYTE *entry = g_executable_start + 0x68d40;
     if (memcmp(entry, expected, sizeof(expected)))
     {
         Log("ERROR identity handoff entry rejected");
@@ -830,7 +831,7 @@ bool PrepareEventStringLookupHook(ipod::patching::Patch &patch)
 {
     constexpr BYTE expected[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10,
                                  0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7c, 0x24, 0x20};
-    BYTE *entry = g_executable_start + 0x3535d0;
+    BYTE *entry = g_executable_start + 0x276d50;
     if (memcmp(entry, expected, sizeof(expected)))
     {
         Log("ERROR private string lookup entry rejected");
@@ -872,7 +873,7 @@ bool PrepareAudioManagerCapture(ipod::patching::Patch &patch)
 {
     constexpr BYTE expected[] = {0x48, 0x8b, 0x89, 0xc8, 0x0a, 0x00, 0x00, 0x45,
                                  0x33, 0xc0, 0x48, 0x89, 0x54, 0x24, 0x28};
-    BYTE *entry = g_executable_start + 0x332753;
+    BYTE *entry = g_executable_start + 0x261aa3;
     if (memcmp(entry, expected, sizeof(expected)))
     {
         Log("ERROR private audio manager capture entry rejected");
@@ -941,10 +942,10 @@ void TryRegisterProgrammerBank()
     using LookupFn = int (*)(uint32_t, void **);
     using RegisterFn = int (*)(void *, const void *, uint32_t, void *);
     uint32_t handle = 0;
-    int result = reinterpret_cast<CreateFn>(g_executable_start + 0x3c1bb0)(g_audio_manager, &handle);
+    int result = reinterpret_cast<CreateFn>(g_executable_start + 0x2c10d0)(g_audio_manager, &handle);
     void *state = nullptr;
     if (result == 0)
-        result = reinterpret_cast<LookupFn>(g_executable_start + 0x340c30)(handle, &state);
+        result = reinterpret_cast<LookupFn>(g_executable_start + 0x26a1f0)(handle, &state);
     if (result != 0 || !state)
     {
         char message[512]{};
@@ -962,7 +963,7 @@ void TryRegisterProgrammerBank()
     } input{};
     input.path = path;
     g_registration_programmer = &g_programmer_bank;
-    result = reinterpret_cast<RegisterFn>(g_executable_start + 0x34c080)(g_audio_manager, &input, 0, state);
+    result = reinterpret_cast<RegisterFn>(g_executable_start + 0x272f80)(g_audio_manager, &input, 0, state);
     g_registration_programmer = nullptr;
     if (result != 0 || !g_programmer_bank.native_resource)
     {
@@ -992,7 +993,7 @@ bool PrepareBankLoadQueueHook(ipod::patching::Patch &patch)
 {
     constexpr BYTE expected[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74,
                                  0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x30};
-    BYTE *entry = g_executable_start + 0x3c4680;
+    BYTE *entry = g_executable_start + 0x2c2c40;
     if (memcmp(entry, expected, sizeof(expected)))
     {
         Log("ERROR private load queue entry rejected");
@@ -1043,7 +1044,7 @@ int HookBankPublication(void *manager, void *completed)
             using LookupFn = int (*)(void *, const void *, void **);
             void *event = nullptr;
             int lookup = result == 0
-                             ? reinterpret_cast<LookupFn>(g_executable_start + 0x34bc40)(manager, &kProgrammerEventGuid,
+                             ? reinterpret_cast<LookupFn>(g_executable_start + 0x272b70)(manager, &kProgrammerEventGuid,
                                                                                          &event)
                              : -1;
             void *state = nullptr;
@@ -1081,7 +1082,7 @@ bool PrepareBankPublicationHook(ipod::patching::Patch &patch)
 {
     constexpr BYTE expected[] = {0x40, 0x55, 0x53, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41,
                                  0x57, 0x48, 0x8d, 0xac, 0x24, 0x48, 0xf7, 0xff, 0xff};
-    BYTE *entry = g_executable_start + 0x319690;
+    BYTE *entry = g_executable_start + 0x2549d0;
     if (memcmp(entry, expected, sizeof(expected)))
     {
         Log("ERROR private completion publish entry rejected");
@@ -1303,13 +1304,13 @@ bool ValidateExecutableProfile()
 {
     auto dos = reinterpret_cast<IMAGE_DOS_HEADER *>(g_executable_start);
     auto nt = reinterpret_cast<IMAGE_NT_HEADERS64 *>(g_executable_start + dos->e_lfanew);
-    constexpr uint64_t expected_exe_size = 32684616;
-    const std::array<uint8_t, 32> expected_exe_hash = {0x65, 0x6e, 0xde, 0x90, 0x0b, 0x03, 0x46, 0x7e, 0x4e, 0xd0, 0x5a,
-                                                       0x00, 0xec, 0xa3, 0x5f, 0x0a, 0xc3, 0x06, 0xce, 0x57, 0xa8, 0xf2,
-                                                       0x9a, 0x76, 0xa2, 0x0e, 0x5a, 0x54, 0x10, 0xd0, 0x29, 0x00};
+    constexpr uint64_t expected_exe_size = 25340488;
+    const std::array<uint8_t, 32> expected_exe_hash = {0x8e, 0xb9, 0x81, 0xd2, 0x96, 0xef, 0x37, 0x70, 0x6f, 0x5c, 0x59,
+                                                       0x90, 0xb9, 0x55, 0x8b, 0x78, 0x93, 0x26, 0x23, 0xac, 0xf8, 0x30,
+                                                       0x86, 0x16, 0x9a, 0x4f, 0x45, 0x3d, 0xdc, 0x06, 0xa1, 0xb0};
     wchar_t exe_path[MAX_PATH]{};
     swprintf_s(exe_path, L"%smgs4.exe", g_game_dir);
-    if (nt->OptionalHeader.SizeOfImage == 605806592 &&
+    if (nt->OptionalHeader.SizeOfImage == 598368256 &&
         HashFileSha256(exe_path, expected_exe_size, expected_exe_hash))
         return true;
     Log("ERROR unsupported MGS4 executable profile; feature set inactive");
@@ -1318,7 +1319,7 @@ bool ValidateExecutableProfile()
 
 bool InstallCatalogConstructorGate()
 {
-    BYTE *entry = g_executable_start + 0x7b940;
+    BYTE *entry = g_executable_start + 0x680f0;
     const SIZE_T prefix = entry[0] == 0x40 ? 1 : 0;
     const BYTE instruction_shape[] = {0x55, 0x48, 0x83, 0xec, 0x50, 0x80, 0x3d};
     const SIZE_T displaced_length = 12 + prefix;
@@ -1622,19 +1623,19 @@ bool ValidatePodcastPatchSet()
 
     const BYTE menu_expected[] = {0x48, 0x83, 0xfe, 0x03};
     const BYTE navigation_expected[] = {0xb8, 0x02, 0x00, 0x00, 0x00};
-    BYTE *call = g_executable_start + 0xd07715;
-    const BYTE songs_traversal_expected[] = {0x85, 0xc0, 0x75, 0x7c, 0x0f, 0xbf, 0x0d, 0xdd, 0x76, 0x06, 0x01};
-    if (memcmp(g_executable_start + 0xd06323, menu_expected, sizeof(menu_expected)) != 0 ||
-        memcmp(g_executable_start + 0xd028ba, navigation_expected, sizeof(navigation_expected)) != 0 ||
+    BYTE *call = g_executable_start + 0x978b45;
+    const BYTE songs_traversal_expected[] = {0x85, 0xc0, 0x75, 0x7c, 0x0f, 0xbf, 0x0d, 0xad, 0x5a, 0xd4, 0x00};
+    if (memcmp(g_executable_start + 0x977753, menu_expected, sizeof(menu_expected)) != 0 ||
+        memcmp(g_executable_start + 0x973cea, navigation_expected, sizeof(navigation_expected)) != 0 ||
         call[0] != 0xe8 ||
-        memcmp(g_executable_start + 0xd0771a, songs_traversal_expected, sizeof(songs_traversal_expected)) != 0)
+        memcmp(g_executable_start + 0x978b4a, songs_traversal_expected, sizeof(songs_traversal_expected)) != 0)
     {
         Log("ERROR preflight rejected mismatched Podcast patch bytes; activation remains inactive");
         return false;
     }
     int32_t displacement = 0;
     memcpy(&displacement, call + 1, sizeof(displacement));
-    if (call + 5 + displacement != g_executable_start + 0x7b8b0)
+    if (call + 5 + displacement != g_executable_start + 0x68060)
     {
         Log("ERROR preflight rejected mismatched Songs predicate target; activation remains inactive");
         return false;
@@ -1661,7 +1662,7 @@ BYTE *PreparePodcastThunks()
         return nullptr;
     const BYTE prefix[] = {0xf6, 0x47, 0x08, 0x04, 0x75, 0x0c, 0x48, 0xb8};
     memcpy(thunk, prefix, sizeof(prefix));
-    const uintptr_t predicate_address = reinterpret_cast<uintptr_t>(g_executable_start + 0x7b8b0);
+    const uintptr_t predicate_address = reinterpret_cast<uintptr_t>(g_executable_start + 0x68060);
     memcpy(thunk + 8, &predicate_address, 8);
     const BYTE suffix[] = {0xff, 0xe0, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3};
     memcpy(thunk + 16, suffix, sizeof(suffix));
@@ -1669,23 +1670,23 @@ BYTE *PreparePodcastThunks()
     BYTE *traversal = thunk + 64;
     const BYTE traversal_prefix[] = {0x85, 0xc0, 0x74, 0x12, 0xf6, 0x47, 0x08, 0x04, 0x75, 0x25, 0x48, 0xb8};
     memcpy(traversal, traversal_prefix, sizeof(traversal_prefix));
-    const uintptr_t unavailable = reinterpret_cast<uintptr_t>(g_executable_start + 0xd0779a);
+    const uintptr_t unavailable = reinterpret_cast<uintptr_t>(g_executable_start + 0x978bca);
     memcpy(traversal + 12, &unavailable, 8);
     traversal[20] = 0xff;
     traversal[21] = 0xe0;
     traversal[22] = 0x48;
     traversal[23] = 0xb8;
-    const uintptr_t count = reinterpret_cast<uintptr_t>(g_executable_start + 0x1d6ee02);
+    const uintptr_t count = reinterpret_cast<uintptr_t>(g_executable_start + 0x16be602);
     memcpy(traversal + 24, &count, 8);
     const BYTE eligible_suffix[] = {0x0f, 0xbf, 0x08, 0x48, 0xb8};
     memcpy(traversal + 32, eligible_suffix, sizeof(eligible_suffix));
-    const uintptr_t eligible = reinterpret_cast<uintptr_t>(g_executable_start + 0xd07725);
+    const uintptr_t eligible = reinterpret_cast<uintptr_t>(g_executable_start + 0x978b55);
     memcpy(traversal + 37, &eligible, 8);
     traversal[45] = 0xff;
     traversal[46] = 0xe0;
     const BYTE skip_prefix[] = {0x41, 0xff, 0xc6, 0x48, 0x81, 0xc7, 0x10, 0x01, 0x00, 0x00, 0x48, 0xb8};
     memcpy(traversal + 47, skip_prefix, sizeof(skip_prefix));
-    const uintptr_t skip = reinterpret_cast<uintptr_t>(g_executable_start + 0xd077b3);
+    const uintptr_t skip = reinterpret_cast<uintptr_t>(g_executable_start + 0x978be3);
     memcpy(traversal + 59, &skip, 8);
     traversal[67] = 0xff;
     traversal[68] = 0xe0;
@@ -1733,8 +1734,8 @@ bool AllocateExpansionStorage()
     constexpr SIZE_T ui_orders_size = 4 * kNativeCatalogCapacity * sizeof(int32_t);
     constexpr SIZE_T ui_records_size = kNativeCatalogCapacity * kUiRecordSize;
     constexpr SIZE_T sorting_size = kNativeCatalogCapacity * kUiRecordSize;
-    constexpr SIZE_T playback_alignment_bias = 8; // native base 0x1DA2DC8 is 8 mod 16
-    constexpr SIZE_T ui_orders_alignment_bias = 12; // native base 0x1D6EF5C is 12 mod 16
+    constexpr SIZE_T playback_alignment_bias = 8; // native base 0x16F24E8 is 8 mod 16
+    constexpr SIZE_T ui_orders_alignment_bias = 12; // native base 0x16BE75C is 12 mod 16
     constexpr SIZE_T playback_span = 0x2000;
     constexpr SIZE_T ui_orders_span = 0x5000;
     constexpr SIZE_T playback_offset = runtime_span + page;
@@ -1811,7 +1812,7 @@ BYTE *EmitResetQueueThunk(BYTE *output, uintptr_t continuation)
                           0x58, 0x59, 0x5f, 0x50, 0x48, 0xb8};
     memcpy(output + cursor, clear, sizeof(clear));
     cursor += sizeof(clear);
-    const uintptr_t native_state = reinterpret_cast<uintptr_t>(g_executable_start + 0x1da3004);
+    const uintptr_t native_state = reinterpret_cast<uintptr_t>(g_executable_start + 0x16f2704);
     memcpy(output + cursor, &native_state, sizeof(native_state));
     cursor += sizeof(native_state);
     const BYTE set_state[] = {0x48, 0xc7, 0x00, 0x01, 0x00, 0x00, 0x00, 0x58, 0x48, 0xb8};
@@ -1865,19 +1866,19 @@ BYTE *EmitFinalOrderCopyThunk(BYTE *output, uintptr_t continuation)
 
 bool AddExpansionStoragePatches(SIZE_T &n)
 {
-    constexpr uintptr_t old_runtime = 0x1d911e0;
-    constexpr uintptr_t old_order = 0x1da2de8;
-    constexpr uintptr_t old_ui_orders = 0x1d6ef5c;
+    constexpr uintptr_t old_runtime = 0x16e08e0;
+    constexpr uintptr_t old_order = 0x16f24e8;
+    constexpr uintptr_t old_ui_orders = 0x16be75c;
     constexpr uintptr_t old_ui_order_size = kOriginalCatalogCapacity * sizeof(int32_t);
     constexpr uintptr_t new_ui_order_size = kNativeCatalogCapacity * sizeof(int32_t);
-    constexpr uintptr_t old_ui_records = 0x23f2d400;
-    constexpr uintptr_t old_sorting_workspace = 0x23f35c10;
+    constexpr uintptr_t old_ui_records = 0x23879480;
+    constexpr uintptr_t old_sorting_workspace = 0x23881c90;
     const uintptr_t module = reinterpret_cast<uintptr_t>(g_executable_start);
     for (const auto &reference : kExpansionReferences)
     {
         // The identity-handoff entry is replaced as one checked detour below;
         // its trampoline already receives the relocated record-table address.
-        if (reference.rva >= 0x7c700 && reference.rva < 0x7c711)
+        if (reference.rva >= 0x68d40 && reference.rva < 0x68d51)
             continue;
         uintptr_t target = 0;
         switch (reference.storage)
@@ -1928,49 +1929,49 @@ bool AddExpansionStoragePatches(SIZE_T &n)
     const BYTE queue_delta_bytes[4] = {0x08, 0x1c, 0x01, 0x00};
     const intptr_t expanded_queue_delta = reinterpret_cast<BYTE *>(g_expanded_playback_order) -
                                            g_expanded_runtime_records;
-    for (DWORD rva : {0x7c3c3u, 0x7c4b1u, 0x7c4f3u, 0x7cc2fu})
+    for (DWORD rva : {0x68b23u, 0x68c11u, 0x68c53u, 0x6926fu})
         if (!add_displacement(rva, 4, queue_delta_bytes, expanded_queue_delta))
             return false;
 
-    const uintptr_t end_instruction = module + 0x7ca37;
+    const uintptr_t end_instruction = module + 0x69077;
     const uintptr_t expanded_runtime_end = reinterpret_cast<uintptr_t>(g_expanded_runtime_records) +
                                            kNativeCatalogCapacity * kRuntimeRecordSize + 0x224;
-    const BYTE runtime_end_bytes[4] = {0xc6, 0x65, 0xd2, 0x01};
-    if (!add_displacement(0x7ca37, 3, runtime_end_bytes,
+    const BYTE runtime_end_bytes[4] = {0x86, 0x96, 0x68, 0x01};
+    if (!add_displacement(0x69077, 3, runtime_end_bytes,
                           expanded_runtime_end - (end_instruction + 7)))
         return false;
 
     const BYTE minus_200[4] = {0x00, 0xfe, 0xff, 0xff};
     const BYTE plus_200[4] = {0x00, 0x02, 0x00, 0x00};
-    if (!add_displacement(0xd02360, 2, minus_200, -static_cast<intptr_t>(new_ui_order_size)) ||
-        !add_displacement(0xd052f1, 2, plus_200, static_cast<intptr_t>(new_ui_order_size)))
+    if (!add_displacement(0x973790, 2, minus_200, -static_cast<intptr_t>(new_ui_order_size)) ||
+        !add_displacement(0x976721, 2, plus_200, static_cast<intptr_t>(new_ui_order_size)))
         return false;
 
-    constexpr uintptr_t native_ui_state = 0x1d6edb0;
+    constexpr uintptr_t native_ui_state = 0x16be5b0;
     const intptr_t displayed_from_native = reinterpret_cast<uintptr_t>(g_expanded_ui_orders) - (module + native_ui_state);
     const intptr_t saved_selection_from_native =
         reinterpret_cast<uintptr_t>(g_expanded_ui_orders) + 3 * new_ui_order_size - (module + native_ui_state);
     const BYTE old_displayed_from_native[4] = {0xac, 0x01, 0x00, 0x00};
     const BYTE old_saved_selection_from_native[4] = {0xac, 0x07, 0x00, 0x00};
-    if (!add_displacement(0xd091ed, 3, old_displayed_from_native, displayed_from_native))
+    if (!add_displacement(0x97a61d, 3, old_displayed_from_native, displayed_from_native))
         return false;
-    for (DWORD rva : {0xd092bcu, 0xd09ac3u, 0xd09af2u, 0xd09b26u})
+    for (DWORD rva : {0x97a6ecu, 0x97af13u, 0x97af42u, 0x97af76u})
     {
-        const BYTE offset = rva >= 0xd09ac3 ? 4 : 3;
+        const BYTE offset = rva >= 0x97af13 ? 4 : 3;
         if (!add_displacement(rva, offset, old_saved_selection_from_native, saved_selection_from_native))
             return false;
     }
-    for (DWORD rva : {0xd09270u, 0xd09300u})
+    for (DWORD rva : {0x97a6a0u, 0x97a730u})
         if (!add_displacement(rva, 2, minus_200, -static_cast<intptr_t>(new_ui_order_size)))
             return false;
 
     // Shuffle construction walks pairs of track-information records. Its old
     // sentinel was record[129]; retain that relationship at expanded capacity.
-    const uintptr_t shuffle_end_instruction = module + 0xd02259;
+    const uintptr_t shuffle_end_instruction = module + 0x973689;
     const uintptr_t shuffle_end = reinterpret_cast<uintptr_t>(g_expanded_ui_records) +
                                   (kNativeCatalogCapacity + 1) * kUiRecordSize;
-    const BYTE old_shuffle_end[4] = {0xb0, 0x3a, 0x23, 0x23};
-    if (!add_displacement(0xd02259, 3, old_shuffle_end, shuffle_end - (shuffle_end_instruction + 7)))
+    const BYTE old_shuffle_end[4] = {0x00, 0xe7, 0xf0, 0x22};
+    if (!add_displacement(0x973689, 3, old_shuffle_end, shuffle_end - (shuffle_end_instruction + 7)))
         return false;
 
     BYTE *cursor = g_expansion_thunks;
@@ -1992,7 +1993,7 @@ bool AddExpansionStoragePatches(SIZE_T &n)
         DefinePatch(g_activation_patches[n++], g_executable_start + rva, expected, replacement, sizeof(replacement));
         return true;
     };
-    for (DWORD rva : {0x7bf63u, 0x7c29cu, 0x7cb6bu})
+    for (DWORD rva : {0x68713u, 0x689fcu, 0x691abu})
     {
         BYTE *reset_thunk = cursor;
         EmitResetQueueThunk(cursor, module + rva + 11);
@@ -2000,7 +2001,7 @@ bool AddExpansionStoragePatches(SIZE_T &n)
         if (!add_relative_branch(rva, 0xe9, reset_thunk))
             return false;
     }
-    for (DWORD rva : {0x8a4be0u, 0x8a6822u})
+    for (DWORD rva : {0x5e3ba0u, 0x5e57e2u})
         if (!add_relative_branch(rva, 0xe8, menu_clear_thunk))
             return false;
 
@@ -2010,10 +2011,10 @@ bool AddExpansionStoragePatches(SIZE_T &n)
         DWORD continuation;
         BYTE counter_kind;
     };
-    constexpr CopySite copy_sites[] = {{0xd035b1, 0xd03604, 0}, {0xd03930, 0xd03983, 0},
-                                       {0xd03c30, 0xd03c83, 0}, {0xd03f73, 0xd03fc6, 0},
-                                       {0xd04230, 0xd04283, 0}, {0xd095c4, 0xd09617, 1},
-                                       {0xd09630, 0xd09683, 1}};
+    constexpr CopySite copy_sites[] = {{0x9749e1, 0x974a34, 0}, {0x974d60, 0x974db3, 0},
+                                       {0x975060, 0x9750b3, 0}, {0x9753a3, 0x9753f6, 0},
+                                       {0x975660, 0x9756b3, 0}, {0x97aa20, 0x97aa73, 1},
+                                       {0x97aa84, 0x97aad7, 1}};
     for (const auto &site : copy_sites)
     {
         BYTE *copy_thunk = cursor;
@@ -2023,9 +2024,9 @@ bool AddExpansionStoragePatches(SIZE_T &n)
             return false;
     }
     BYTE *final_copy_thunk = cursor;
-    EmitFinalOrderCopyThunk(cursor, module + 0xd097b3);
+    EmitFinalOrderCopyThunk(cursor, module + 0x97ac07);
     cursor += 32;
-    if (!add_relative_branch(0xd09760, 0xe9, final_copy_thunk))
+    if (!add_relative_branch(0x97abb4, 0xe9, final_copy_thunk))
         return false;
     DWORD old_protection = 0;
     if (!VirtualProtect(g_expansion_thunks, 0x1000, PAGE_EXECUTE_READ, &old_protection))
@@ -2036,7 +2037,7 @@ bool AddExpansionStoragePatches(SIZE_T &n)
         DefinePatch(g_activation_patches[n++], g_executable_start + rva + immediate_offset, &expected, &replacement,
                     sizeof(replacement));
     };
-    add_capacity(0x7b9dc, 2);
+    add_capacity(0x6818c, 2);
     return true;
 }
 
@@ -2077,29 +2078,29 @@ bool AddBackgroundPlaybackPatches(SIZE_T &n)
         emit8(0xc7); emit8(0x00); emit32(static_cast<uint32_t>(value));
     };
     auto state_write = [&](LONG value) {
-        emit8(0x48); emit8(0xb8); emit64(base + 0x1da3008);
+        emit8(0x48); emit8(0xb8); emit64(base + 0x16f2708);
         emit8(0xc7); emit8(0x00); emit32(static_cast<uint32_t>(value));
     };
 
     const BYTE automatic_expected[] = {0xb9, 0x05, 0, 0, 0};
     BYTE *automatic = cursor;
-    emit8(0x48); emit8(0xb8); emit64(base + 0x1d911cc);
+    emit8(0x48); emit8(0xb8); emit64(base + 0x16e08cc);
     emit8(0x83); emit8(0x38); emit8(0x00);
     BYTE *not_ordinary = cursor; emit8(0x75); emit8(0);
     marker_write(1);
-    emit8(0x48); emit8(0xb8); emit64(base + 0x1da3004);
+    emit8(0x48); emit8(0xb8); emit64(base + 0x16f2704);
     emit8(0x83); emit8(0x38); emit8(0x00);
     BYTE *inactive = cursor; emit8(0x74); emit8(0);
-    absolute_jump(g_executable_start + 0x7c90f);
+    absolute_jump(g_executable_start + 0x68f4f);
     BYTE *common = cursor;
-    absolute_jump(g_executable_start + 0x7c87a);
+    absolute_jump(g_executable_start + 0x68eba);
     inactive[1] = static_cast<BYTE>(common - (inactive + 2));
     BYTE *stock = cursor;
     marker_write(0);
     emit8(0xb9); emit32(5);
-    absolute_jump(g_executable_start + 0x7c982);
+    absolute_jump(g_executable_start + 0x68fc2);
     not_ordinary[1] = static_cast<BYTE>(stock - (not_ordinary + 2));
-    if (!define_jump(0x7c97d, automatic_expected, sizeof(automatic_expected), automatic))
+    if (!define_jump(0x68fbd, automatic_expected, sizeof(automatic_expected), automatic))
         return false;
 
     auto recovery_gate = [&](DWORD rva, DWORD continuation, const BYTE (&expected)[10]) {
@@ -2114,10 +2115,10 @@ bool AddBackgroundPlaybackPatches(SIZE_T &n)
         normal_branch[1] = static_cast<BYTE>(normal - (normal_branch + 2));
         return define_jump(rva, expected, sizeof(expected), thunk);
     };
-    const BYTE transition_expected[] = {0xc7, 0x05, 0xf1, 0x67, 0xd2, 0x01, 0, 0, 0, 0};
-    const BYTE voice_expected[] = {0xc7, 0x05, 0x03, 0x63, 0xd2, 0x01, 0, 0, 0, 0};
-    if (!recovery_gate(0x7c80d, 0x7c817, transition_expected) ||
-        !recovery_gate(0x7ccfb, 0x7cd05, voice_expected))
+    const BYTE transition_expected[] = {0xc7, 0x05, 0xb1, 0x98, 0x68, 0x01, 0, 0, 0, 0};
+    const BYTE voice_expected[] = {0xc7, 0x05, 0xc3, 0x93, 0x68, 0x01, 0, 0, 0, 0};
+    if (!recovery_gate(0x68e4d, 0x68e57, transition_expected) ||
+        !recovery_gate(0x6933b, 0x69345, voice_expected))
         return false;
 
     auto destructive_state = [&](DWORD rva, LONG value, const BYTE (&expected)[10]) {
@@ -2127,26 +2128,26 @@ bool AddBackgroundPlaybackPatches(SIZE_T &n)
         absolute_jump(g_executable_start + rva + sizeof(expected));
         return define_jump(rva, expected, sizeof(expected), thunk);
     };
-    const BYTE manual_expected[] = {0xc7, 0x05, 0xc5, 0x6c, 0xd2, 0x01, 4, 0, 0, 0};
-    const BYTE title_expected[] = {0xc7, 0x05, 0x5f, 0x68, 0xd2, 0x01, 0, 0, 0, 0};
-    const BYTE death_expected[] = {0xc7, 0x05, 0xdf, 0x66, 0xd2, 0x01, 0, 0, 0, 0};
-    if (!destructive_state(0x7c339, 4, manual_expected) || !destructive_state(0x7c79f, 0, title_expected) ||
-        !destructive_state(0x7c91f, 0, death_expected))
+    const BYTE manual_expected[] = {0xc7, 0x05, 0x65, 0x9c, 0x68, 0x01, 4, 0, 0, 0};
+    const BYTE title_expected[] = {0xc7, 0x05, 0x1f, 0x99, 0x68, 0x01, 0, 0, 0, 0};
+    const BYTE death_expected[] = {0xc7, 0x05, 0x9f, 0x97, 0x68, 0x01, 0, 0, 0, 0};
+    if (!destructive_state(0x68a99, 4, manual_expected) || !destructive_state(0x68ddf, 0, title_expected) ||
+        !destructive_state(0x68f5f, 0, death_expected))
         return false;
 
-    const BYTE reset_expected[] = {0x48, 0x83, 0xec, 0x28, 0x8b, 0x05, 0x9e, 0x68, 0xd2, 0x01};
+    const BYTE reset_expected[] = {0x48, 0x83, 0xec, 0x28, 0x8b, 0x05, 0x5e, 0x99, 0x68, 0x01};
     BYTE *reset = cursor;
-    emit8(0x48); emit8(0xb8); emit64(base + 0x1da3008);
+    emit8(0x48); emit8(0xb8); emit64(base + 0x16f2708);
     emit8(0x83); emit8(0x38); emit8(0x05);
     BYTE *preserve = cursor; emit8(0x74); emit8(0);
     marker_write(0);
     BYTE *resume_reset = cursor;
     emit8(0x48); emit8(0x83); emit8(0xec); emit8(0x28);
-    emit8(0x48); emit8(0xb8); emit64(base + 0x1da3008);
+    emit8(0x48); emit8(0xb8); emit64(base + 0x16f2708);
     emit8(0x8b); emit8(0x00);
-    absolute_jump(g_executable_start + 0x7c76a);
+    absolute_jump(g_executable_start + 0x68daa);
     preserve[1] = static_cast<BYTE>(resume_reset - (preserve + 2));
-    if (!define_jump(0x7c760, reset_expected, sizeof(reset_expected), reset))
+    if (!define_jump(0x68da0, reset_expected, sizeof(reset_expected), reset))
         return false;
 
     DWORD old = 0;
@@ -2193,7 +2194,7 @@ bool ActivateNativePatchSet(BYTE *expanded, DWORD total_track_count)
     }
     auto add_call = [&](DWORD rva, BYTE *target) {
         BYTE old[5] = {0xe8}, replacement[5] = {0xe8};
-        const intptr_t old_delta = (g_executable_start + 0x7b8b0) - (g_executable_start + rva + 5);
+        const intptr_t old_delta = (g_executable_start + 0x68060) - (g_executable_start + rva + 5);
         const intptr_t new_delta = target - (g_executable_start + rva + 5);
         if (old_delta < INT32_MIN || old_delta > INT32_MAX || new_delta < INT32_MIN || new_delta > INT32_MAX)
             return false;
@@ -2206,18 +2207,18 @@ bool ActivateNativePatchSet(BYTE *expanded, DWORD total_track_count)
     if (podcast)
     {
         const BYTE menu_old[] = {0x48, 0x83, 0xfe, 0x03}, menu_new[] = {0x48, 0x83, 0xfe, 0x04};
-        DefinePatch(g_activation_patches[n++], g_executable_start + 0xd06323, menu_old, menu_new, 4);
+        DefinePatch(g_activation_patches[n++], g_executable_start + 0x977753, menu_old, menu_new, 4);
         const BYTE nav_old[] = {0xb8, 0x02, 0, 0, 0}, nav_new[] = {0xb8, 0x03, 0, 0, 0};
-        DefinePatch(g_activation_patches[n++], g_executable_start + 0xd028ba, nav_old, nav_new, 5);
+        DefinePatch(g_activation_patches[n++], g_executable_start + 0x973cea, nav_old, nav_new, 5);
         BYTE *call_target = stock_filter ? thunk + 320 : thunk;
-        if (!add_call(0xd07715, call_target))
+        if (!add_call(0x978b45, call_target))
         {
             VirtualFree(thunk, 0, MEM_RELEASE);
             return false;
         }
-        const BYTE traversal_old[] = {0x85, 0xc0, 0x75, 0x7c, 0x0f, 0xbf, 0x0d, 0xdd, 0x76, 0x06, 0x01};
+        const BYTE traversal_old[] = {0x85, 0xc0, 0x75, 0x7c, 0x0f, 0xbf, 0x0d, 0xad, 0x5a, 0xd4, 0x00};
         BYTE traversal_new[11] = {0xe9};
-        const intptr_t delta = (thunk + 64) - (g_executable_start + 0xd0771f);
+        const intptr_t delta = (thunk + 64) - (g_executable_start + 0x978b4f);
         if (delta < INT32_MIN || delta > INT32_MAX)
         {
             VirtualFree(thunk, 0, MEM_RELEASE);
@@ -2226,13 +2227,13 @@ bool ActivateNativePatchSet(BYTE *expanded, DWORD total_track_count)
         const int32_t relative = static_cast<int32_t>(delta);
         memcpy(traversal_new + 1, &relative, 4);
         memset(traversal_new + 5, 0x90, 6);
-        DefinePatch(g_activation_patches[n++], g_executable_start + 0xd0771a, traversal_old, traversal_new, 11);
+        DefinePatch(g_activation_patches[n++], g_executable_start + 0x978b4a, traversal_old, traversal_new, 11);
     }
     if (stock_filter)
     {
         BYTE selection_old[5] = {0xe8}, selection_new[5] = {0xe8};
-        const intptr_t selection_old_delta = (g_executable_start + 0x75c20) - (g_executable_start + 0x7cca9 + 5);
-        const intptr_t selection_new_delta = (thunk + 384) - (g_executable_start + 0x7cca9 + 5);
+        const intptr_t selection_old_delta = (g_executable_start + 0x629b0) - (g_executable_start + 0x692e9 + 5);
+        const intptr_t selection_new_delta = (thunk + 384) - (g_executable_start + 0x692e9 + 5);
         if (selection_new_delta < INT32_MIN || selection_new_delta > INT32_MAX)
         {
             VirtualFree(thunk, 0, MEM_RELEASE);
@@ -2242,13 +2243,13 @@ bool ActivateNativePatchSet(BYTE *expanded, DWORD total_track_count)
         const int32_t selection_new_relative = static_cast<int32_t>(selection_new_delta);
         memcpy(selection_old + 1, &selection_old_relative, 4);
         memcpy(selection_new + 1, &selection_new_relative, 4);
-        DefinePatch(g_activation_patches[n++], g_executable_start + 0x7cca9, selection_old, selection_new, 5);
+        DefinePatch(g_activation_patches[n++], g_executable_start + 0x692e9, selection_old, selection_new, 5);
 
-        constexpr DWORD sites[] = {0xd02355, 0xd051cf, 0xd052e6, 0xd07427, 0xd075b2, 0xd07715, 0xd07852, 0xd07963,
-                                   0xd07ad3, 0xd07c53, 0xd07e22, 0xd09a69, 0xd09acb, 0xd09afa, 0xd0a027};
+        constexpr DWORD sites[] = {0x973785, 0x9765ff, 0x976716, 0x978857, 0x9789e2, 0x978b45, 0x978c82, 0x978d93,
+                                   0x978f03, 0x979083, 0x979252, 0x97aeb9, 0x97af1b, 0x97af4a, 0x97b477};
         for (DWORD site : sites)
         {
-            if (podcast && site == 0xd07715)
+            if (podcast && site == 0x978b45)
                 continue;
             if (!add_call(site, thunk + 256))
             {
@@ -2259,9 +2260,9 @@ bool ActivateNativePatchSet(BYTE *expanded, DWORD total_track_count)
     }
     if (appended)
     {
-        const BYTE lea_old[] = {0x48, 0x8d, 0x0d, 0xb6, 0x9c, 0xa8, 0x01};
+        const BYTE lea_old[] = {0x48, 0x8d, 0x0d, 0x86, 0xf3, 0x3e, 0x01};
         BYTE lea_new[7] = {0x48, 0x8d, 0x0d};
-        const intptr_t lea_delta = expanded - (g_executable_start + 0x7b9ca);
+        const intptr_t lea_delta = expanded - (g_executable_start + 0x6817a);
         if (lea_delta < INT32_MIN || lea_delta > INT32_MAX)
         {
             if (thunk)
@@ -2270,11 +2271,11 @@ bool ActivateNativePatchSet(BYTE *expanded, DWORD total_track_count)
         }
         const int32_t lea_relative = static_cast<int32_t>(lea_delta);
         memcpy(lea_new + 3, &lea_relative, 4);
-        DefinePatch(g_activation_patches[n++], g_executable_start + 0x7b9c3, lea_old, lea_new, 7);
+        DefinePatch(g_activation_patches[n++], g_executable_start + 0x68173, lea_old, lea_new, 7);
         const BYTE count_old[] = {0xb8, 0x49, 0, 0, 0};
         BYTE count_new[] = {0xb8, 0, 0, 0, 0};
         memcpy(count_new + 1, &total_track_count, 4);
-        DefinePatch(g_activation_patches[n++], g_executable_start + 0x7b9ca, count_old, count_new, 5);
+        DefinePatch(g_activation_patches[n++], g_executable_start + 0x6817a, count_old, count_new, 5);
     }
     if (!PrepareBankPublicationHook(g_activation_patches[n]))
     {
@@ -2378,7 +2379,7 @@ DWORD WINAPI InitializeRuntimeThread(void *) try
 {
     HMODULE executable = GetModuleHandleW(nullptr);
     g_executable_start = reinterpret_cast<BYTE *>(executable);
-    g_selected_ipod_index = reinterpret_cast<volatile LONG *>(g_executable_start + 0x1d89908);
+    g_selected_ipod_index = reinterpret_cast<volatile LONG *>(g_executable_start + 0x16d9008);
     if (!ValidateExecutableProfile())
     {
         AbortPreConstructionActivation();
@@ -2387,7 +2388,7 @@ DWORD WINAPI InitializeRuntimeThread(void *) try
     g_background_playback_enabled = LoadBackgroundPlaybackPreference();
     Log(g_background_playback_enabled ? "background playback enabled" : "background playback disabled");
 
-    BYTE *constructor_entry = g_executable_start + 0x7b940;
+    BYTE *constructor_entry = g_executable_start + 0x680f0;
     bool constructor_unpacked = false;
     for (int attempt = 0; attempt < 2000; ++attempt)
     {
@@ -2440,9 +2441,9 @@ DWORD WINAPI InitializeRuntimeThread(void *) try
     // The selected PC catalog path uses table 3. Wait until the protected
     // executable has unpacked this function, then redirect its table pointer
     // to a nearby expanded copy and change its immediate loop bound.
-    BYTE *table3_lea = g_executable_start + 0x7b9c3;
-    BYTE *table3_count = g_executable_start + 0x7b9ca;
-    const BYTE expected_lea[] = {0x48, 0x8d, 0x0d, 0xb6, 0x9c, 0xa8, 0x01};
+    BYTE *table3_lea = g_executable_start + 0x68173;
+    BYTE *table3_count = g_executable_start + 0x6817a;
+    const BYTE expected_lea[] = {0x48, 0x8d, 0x0d, 0x86, 0xf3, 0x3e, 0x01};
     const BYTE expected_count[] = {0xb8, 0x49, 0x00, 0x00, 0x00};
     bool unpacked = false;
     for (int attempt = 0; attempt < 2000; ++attempt)
@@ -2465,7 +2466,7 @@ DWORD WINAPI InitializeRuntimeThread(void *) try
     // Observing a waiter proves this invocation has not executed the displaced constructor prologue.
     for (int attempt = 0; attempt < 2000 && InterlockedCompareExchange(&g_catalog_gate_waiters, 0, 0) == 0; ++attempt)
         Sleep(5);
-    volatile int *constructed_count = reinterpret_cast<volatile int *>(g_executable_start + 0x1da2de0);
+    volatile int *constructed_count = reinterpret_cast<volatile int *>(g_executable_start + 0x16f24e0);
     if (InterlockedCompareExchange(&g_catalog_gate_waiters, 0, 0) == 0 || *constructed_count != 0)
     {
         Log("ERROR constructor blocking precondition unavailable or construction already observed; activation aborted");
@@ -2492,7 +2493,7 @@ DWORD WINAPI InitializeRuntimeThread(void *) try
         return 2;
     }
 
-    BYTE *original_table3 = g_executable_start + 0x1b05680;
+    BYTE *original_table3 = g_executable_start + 0x1457500;
     memcpy(expanded, original_table3, kStockTrackCount * kCatalogEntrySize);
     for (const auto &track : g_custom_runtime)
     {

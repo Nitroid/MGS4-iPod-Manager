@@ -260,6 +260,120 @@ internal static class DeploymentRecoveryTests
         }
         CheckCoherent(a.StableId);
         Console.WriteLine("PASS concurrent transfer lock");
+
+        await Establish(a, c);
+        File.Delete(paths.DeploymentManifest);
+        await Establish(a);
+        CheckCoherent(a.StableId);
+        Console.WriteLine("PASS Sync rebuilds a missing manifest and removes a verified orphan DBM");
+
+        DeploymentManifest beforeMissingInventory = DeploymentManifestSerializer.Read(File.ReadAllBytes(paths.DeploymentManifest));
+        File.Delete(paths.ManagedDeploymentInventory);
+        await Establish(a);
+        CheckCoherent(a.StableId);
+        DeploymentManifest afterMissingInventory = DeploymentManifestSerializer.Read(File.ReadAllBytes(paths.DeploymentManifest));
+        Require(afterMissingInventory.Generation == beforeMissingInventory.Generation + 1 &&
+            afterMissingInventory.Records.Single().ControlId == beforeMissingInventory.Records.Single().ControlId,
+            "recovery keeps the valid manifest generation and control ID");
+        Console.WriteLine("PASS Sync rebuilds a missing inventory and keeps the valid track identity");
+
+        await Establish(a, c);
+        File.Delete(paths.DeploymentManifest);
+        File.Delete(paths.ManagedDeploymentInventory);
+        await Establish();
+        CheckCoherent();
+        Console.WriteLine("PASS stock-only Sync reclaims verified DBMs and BANK with both state files missing");
+
+        await Establish(a, c);
+        string orphan = Path.Combine(paths.CommonDbm, ArtifactNaming.DbmName(ArtifactNaming.RuntimeId(c.StableId)));
+        byte[] orphanBytes = File.ReadAllBytes(orphan);
+        File.Delete(paths.DeploymentManifest);
+        File.Delete(paths.ManagedDeploymentInventory);
+        await Establish(a);
+        CheckCoherent(a.StableId);
+        File.WriteAllBytes(orphan, orphanBytes);
+        await Establish(a);
+        CheckCoherent(a.StableId);
+        Console.WriteLine("PASS Sync reclaims verified orphans with both missing and healthy state files");
+
+        await Establish(a);
+        string dbm = Path.Combine(paths.CommonDbm, ArtifactNaming.DbmName(ArtifactNaming.RuntimeId(a.StableId)));
+        byte[] damagedDbm = File.ReadAllBytes(dbm);
+        damagedDbm[0x40] ^= 1; // The immutable donor bytes and generated control ID still establish ownership.
+        File.WriteAllBytes(dbm, damagedDbm);
+        byte[] incompatible = File.ReadAllBytes(paths.DeploymentManifest);
+        incompatible[8] = 0xff;
+        File.WriteAllBytes(paths.DeploymentManifest, incompatible);
+        File.WriteAllBytes(paths.ManagedDeploymentInventory, []);
+        await Establish(a);
+        CheckCoherent(a.StableId);
+        Require(!File.ReadAllBytes(dbm).SequenceEqual(damagedDbm), "damaged generated asset replaced");
+        Console.WriteLine("PASS Sync rebuilds incompatible state, a corrupt inventory and a recognizable corrupt DBM");
+
+        string bank = Path.Combine(paths.DefaultBanks, DeploymentContract.ProgrammerBankName);
+        byte[] goodBank = File.ReadAllBytes(bank);
+        File.WriteAllText(bank, "another mod's BANK");
+        var uncertain = Snapshot(paths);
+        try
+        {
+            await Establish(a);
+            throw new Exception("FAIL Sync overwrote an unrecognized BANK");
+        }
+        catch (DeploymentException ex)
+        {
+            Require(ex.FailureState == DeploymentFailureState.BeforeMutation &&
+                ex.UserMessage?.Contains(DeploymentContract.ProgrammerBankName, StringComparison.Ordinal) == true &&
+                SameSnapshot(uncertain, Snapshot(paths)), "unrecognized BANK is preserved and named in the error");
+        }
+        File.WriteAllBytes(bank, goodBank);
+        Console.WriteLine("PASS Sync preserves an externally replaced BANK");
+
+        string unknownDbm = Path.Combine(paths.CommonDbm, ArtifactNaming.DbmName(ArtifactNaming.RuntimeId(c.StableId)));
+        File.WriteAllText(unknownDbm, "other mod's data under a generated-looking name");
+        uncertain = Snapshot(paths);
+        try
+        {
+            await Establish(a, c);
+            throw new Exception("FAIL Sync reclaimed a DBM based on its name alone");
+        }
+        catch (DeploymentException ex)
+        {
+            Require(ex.FailureState == DeploymentFailureState.BeforeMutation &&
+                ex.UserMessage?.Contains(Path.GetFileName(unknownDbm), StringComparison.Ordinal) == true &&
+                SameSnapshot(uncertain, Snapshot(paths)), "unrecognized DBM is preserved and named in the error");
+        }
+        File.Delete(unknownDbm);
+        Console.WriteLine("PASS Sync refuses to infer DBM ownership from its name alone");
+
+        foreach (bool crash in new[] { false, true })
+        {
+            await Establish(a);
+            File.Delete(paths.DeploymentManifest);
+            File.WriteAllText(paths.ManagedDeploymentInventory, "{broken inventory");
+            var damagedState = Snapshot(paths);
+            string newDbm = ArtifactNaming.DbmRequest(ArtifactNaming.RuntimeId(c.StableId));
+            var interrupted = new DeploymentService(paths, point =>
+            {
+                if (point != "published:" + newDbm) return;
+                if (crash) throw new SimulatedProcessTerminationException();
+                throw new IOException("Injected recovery publication failure");
+            });
+            try
+            {
+                await interrupted.BuildAndDeployAsync([a, c], stock, 75);
+                throw new Exception("FAIL recovery interruption was not reached");
+            }
+            catch (SimulatedProcessTerminationException) when (crash)
+            {
+                new DeploymentService(paths).RecoverPendingTransaction();
+            }
+            catch (DeploymentException ex) when (!crash && ex.FailureState == DeploymentFailureState.PreviousRestored) { }
+            Require(SameSnapshot(damagedState, Snapshot(paths)) && !Directory.Exists(transactionDirectory),
+                "interrupted recovery restores exact original bytes and missing files");
+            await Establish(a, c);
+            CheckCoherent(a.StableId, c.StableId);
+        }
+        Console.WriteLine("PASS failed and interrupted self-recovery roll back and the next Sync repairs the deployment");
     }
 
     private static Dictionary<string, string> Snapshot(GamePaths paths)
@@ -267,7 +381,7 @@ internal static class DeploymentRecoveryTests
         IEnumerable<string> files = Directory.GetFiles(paths.DefaultBanks, DeploymentContract.ProgrammerBankName)
             .Concat(Directory.GetFiles(paths.CommonDbm, "M4IPOD_*.dbm"))
             .Concat(new[] { paths.DeploymentManifest, paths.ManagedDeploymentInventory });
-        return files.ToDictionary(path => path, path => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))));
+        return files.Where(File.Exists).ToDictionary(path => path, path => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))));
     }
 
     private static bool SameSnapshot(Dictionary<string, string> before, Dictionary<string, string> after) =>

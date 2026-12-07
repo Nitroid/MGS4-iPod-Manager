@@ -97,6 +97,13 @@ internal static class ArtifactPackager
             throw new InvalidDataException("Generated DBM validation failed.");
     }
 
+    internal static bool MatchesGeneratedDbm(ReadOnlySpan<byte> dbm, ReadOnlySpan<byte> donor) =>
+        dbm.Length == donor.Length && dbm.Length >= 0x830 &&
+        ControlIdAllocator.IsControl(BinaryPrimitives.ReadUInt32LittleEndian(dbm.Slice(0x82c, 4))) &&
+        // Only the duration, text slots, and control ID are written by BuildDbm.
+        dbm[..8].SequenceEqual(donor[..8]) && dbm[0xc..0x40].SequenceEqual(donor[0xc..0x40]) &&
+        dbm[0x240..0x82c].SequenceEqual(donor[0x240..0x82c]) && dbm[0x830..].SequenceEqual(donor[0x830..]);
+
     public static Guid DeriveEventGuid(string identity) => new(Derive(identity, "event"));
     private static void SetText(byte[] dbm, int offset, int capacity, string value)
     {
